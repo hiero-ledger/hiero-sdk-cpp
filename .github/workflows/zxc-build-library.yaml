@@ -211,8 +211,13 @@ jobs:
       # and the node update tests expect 51211.
       - name: Forward Node 2 HAProxy to Port 51211
         run: |
-          kubectl port-forward svc/haproxy-node2-svc -n solo 51211:50211 > "${RUNNER_TEMP}/port-forward-51211.log" 2>&1 &
-          timeout 30 bash -c 'until (exec 3<>/dev/tcp/127.0.0.1/51211) 2>/dev/null; do sleep 1; done'
+          export FORWARD_LOG="${RUNNER_TEMP}/port-forward-51211.log"
+          kubectl port-forward svc/haproxy-node2-svc -n solo 51211:50211 > "${FORWARD_LOG}" 2>&1 &
+          export FORWARD_PID=$!
+          # Wait for kubectl itself to bind 51211 (a port held by another process must not pass), and fail fast if it exits.
+          # shellcheck disable=SC2016 # the inner shell expands the exported variables
+          timeout 30 bash -c 'until grep -q "Forwarding from 127.0.0.1:51211" "${FORWARD_LOG}"; do kill -0 "${FORWARD_PID}" || exit 1; sleep 1; done' \
+            || { cat "${FORWARD_LOG}"; exit 1; }
 
       - name: Start CTest suite (Debug)
         run: ${{ steps.cgroup.outputs.exec }} ctest -j 6 -C Debug --test-dir build/${{ matrix.preset }}-debug -E NodeUpdateTransactionIntegrationTests --output-on-failure
@@ -227,6 +232,17 @@ jobs:
       - name: Run Node Update Integration Tests (Release)
         if: github.event.pull_request.merged == true
         run: ${{ steps.cgroup.outputs.exec }} ctest -C Debug --test-dir build/${{ matrix.preset }}-release -R NodeUpdateTransactionIntegrationTests --output-on-failure
+
+      - name: Show Solo Diagnostics
+        if: failure() && steps.solo.outcome != 'skipped'
+        run: |
+          for log in "${RUNNER_TEMP}"/port-forward-*.log; do
+            [[ -f "${log}" ]] || continue
+            echo "::group::${log##*/}"
+            cat "${log}"
+            echo "::endgroup::"
+          done
+          kubectl get pods,svc -n solo || true
 
       - name: Compute Short SHA
         id: sha
