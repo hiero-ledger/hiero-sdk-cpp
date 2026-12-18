@@ -1134,26 +1134,9 @@ std::shared_ptr<internal::MirrorNetwork> Client::getClientMirrorNetwork() const
 //-----
 void Client::setNetworkFromAddressBookInternal(const NodeAddressBook& addressBook)
 {
-  // First try the port based on TLS setting
-  unsigned int preferredPort = mImpl->mNetwork->isTransportSecurity() == internal::TLSBehavior::REQUIRE
-                                 ? internal::BaseNodeAddress::PORT_NODE_TLS
-                                 : internal::BaseNodeAddress::PORT_NODE_PLAIN;
-
-  // Try to update node account IDs without closing connections
-  mImpl->mNetwork->updateNodeAccountIds(addressBook, preferredPort);
-
-  // If that didn't find any matches, try the other port
-  // (This handles the case where the TLS setting doesn't match the actual ports)
-  auto networkMap = internal::Network::getNetworkFromAddressBook(addressBook, preferredPort);
-
-  if (networkMap.empty())
-  {
-    unsigned int alternatePort = (preferredPort == internal::BaseNodeAddress::PORT_NODE_TLS)
-                                   ? internal::BaseNodeAddress::PORT_NODE_PLAIN
-                                   : internal::BaseNodeAddress::PORT_NODE_TLS;
-
-    mImpl->mNetwork->updateNodeAccountIds(addressBook, alternatePort);
-  }
+  // Update node account IDs without closing connections. Nodes are matched on any address book port, so this works
+  // whatever the TLS setting and whichever ports the client's nodes use.
+  mImpl->mNetwork->updateNodeAccountIds(addressBook);
 }
 
 //-----

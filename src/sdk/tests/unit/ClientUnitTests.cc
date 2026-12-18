@@ -3,12 +3,19 @@
 #include "Client.h"
 #include "Defaults.h"
 #include "ED25519PrivateKey.h"
+#include "Endpoint.h"
 #include "Hbar.h"
+#include "IPv4Address.h"
+#include "NodeAddress.h"
+#include "NodeAddressBook.h"
 #include "exceptions/UninitializedException.h"
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <string>
 #include <thread>
+#include <vector>
 
 using namespace Hiero;
 
@@ -26,6 +33,23 @@ protected:
   [[nodiscard]] inline const std::chrono::milliseconds& getZeroBackoffTime() const { return mZeroBackoffTime; }
   [[nodiscard]] inline const std::chrono::milliseconds& getBelowMinBackoffTime() const { return mBelowMinBackoffTime; }
   [[nodiscard]] inline const std::chrono::milliseconds& getAboveMaxBackoffTime() const { return mAboveMaxBackoffTime; }
+
+  // Solo's node service names, as listed in its address book.
+  inline static const std::string NODE1 = "network-node1-svc.solo.svc.cluster.local";
+  inline static const std::string NODE2 = "network-node2-svc.solo.svc.cluster.local";
+
+  [[nodiscard]] static NodeAddress makeNodeAddress(const AccountId& accountId,
+                                                   const std::string& host,
+                                                   const std::vector<unsigned int>& ports)
+  {
+    std::vector<Endpoint> endpoints;
+    for (const unsigned int port : ports)
+    {
+      endpoints.push_back(Endpoint().setDomainName(host).setPort(port));
+    }
+
+    return NodeAddress().setAccountId(accountId).setEndpoints(endpoints);
+  }
 
 private:
   const AccountId mAccountId = AccountId(10ULL);
@@ -267,6 +291,148 @@ TEST_F(ClientUnitTests, SetAllowReceiptNodeFailover)
 
   client.setAllowReceiptNodeFailover(false);
   EXPECT_FALSE(client.getAllowReceiptNodeFailover());
+}
+
+//-----
+TEST_F(ClientUnitTests, SetNetworkFromAddressBookMatchesPlaintextNodesWhenBookListsBothPorts)
+{
+  // Given a TLS-default client dialing plaintext ports (node2 is port-forwarded to 51211), and an address book that
+  // lists both the plaintext and the TLS port for every node.
+  Client client = Client::forNetwork({
+    {NODE1 + ":50211",  AccountId(3ULL)},
+    { NODE2 + ":51211", AccountId(4ULL)}
+  });
+  const NodeAddressBook addressBook =
+    NodeAddressBook().setNodeAddresses({ makeNodeAddress(AccountId(3ULL), NODE1, { 50211U, 50212U }),
+                                         makeNodeAddress(AccountId(1511ULL), NODE2, { 50212U, 50211U }) });
+
+  // The bug only shows when TLS is required (the default), so pin that precondition.
+  ASSERT_TRUE(client.isTransportSecurity());
+
+  // When
+  client.setNetworkFromAddressBook(addressBook);
+
+  // Then
+  const auto network = client.getNetwork();
+  ASSERT_EQ(network.size(), 2);
+  EXPECT_EQ(network.at(NODE1 + ":50211").toString(), "0.0.3");
+  EXPECT_EQ(network.at(NODE2 + ":51211").toString(), "0.0.1511");
+}
+
+//-----
+TEST_F(ClientUnitTests, SetNetworkFromAddressBookMatchesTlsNodes)
+{
+  // Given
+  Client client = Client::forNetwork({
+    {NODE1 + ":50212",  AccountId(3ULL)},
+    { NODE2 + ":50212", AccountId(4ULL)}
+  });
+  const NodeAddressBook addressBook =
+    NodeAddressBook().setNodeAddresses({ makeNodeAddress(AccountId(3ULL), NODE1, { 50211U, 50212U }),
+                                         makeNodeAddress(AccountId(1511ULL), NODE2, { 50211U, 50212U }) });
+
+  // When
+  client.setNetworkFromAddressBook(addressBook);
+
+  // Then
+  const auto network = client.getNetwork();
+  ASSERT_EQ(network.size(), 2);
+  EXPECT_EQ(network.at(NODE1 + ":50212").toString(), "0.0.3");
+  EXPECT_EQ(network.at(NODE2 + ":50212").toString(), "0.0.1511");
+}
+
+//-----
+TEST_F(ClientUnitTests, SetNetworkFromAddressBookMatchesPlaintextNodesWhenBookListsOnlyPlaintextPort)
+{
+  // Given
+  Client client = Client::forNetwork({
+    {NODE1 + ":50211",  AccountId(3ULL)},
+    { NODE2 + ":51211", AccountId(4ULL)}
+  });
+  const NodeAddressBook addressBook = NodeAddressBook().setNodeAddresses(
+    { makeNodeAddress(AccountId(3ULL), NODE1, { 50211U }), makeNodeAddress(AccountId(1511ULL), NODE2, { 50211U }) });
+
+  // When
+  client.setNetworkFromAddressBook(addressBook);
+
+  // Then
+  const auto network = client.getNetwork();
+  ASSERT_EQ(network.size(), 2);
+  EXPECT_EQ(network.at(NODE1 + ":50211").toString(), "0.0.3");
+  EXPECT_EQ(network.at(NODE2 + ":51211").toString(), "0.0.1511");
+}
+
+//-----
+TEST_F(ClientUnitTests, SetNetworkFromAddressBookMatchesNodesOnDifferentPorts)
+{
+  // Given a client with one node on the TLS port and one on a plaintext port.
+  Client client = Client::forNetwork({
+    {NODE1 + ":50212",  AccountId(3ULL)},
+    { NODE2 + ":51211", AccountId(4ULL)}
+  });
+  const NodeAddressBook addressBook =
+    NodeAddressBook().setNodeAddresses({ makeNodeAddress(AccountId(1510ULL), NODE1, { 50211U, 50212U }),
+                                         makeNodeAddress(AccountId(1511ULL), NODE2, { 50211U, 50212U }) });
+
+  // When
+  client.setNetworkFromAddressBook(addressBook);
+
+  // Then
+  const auto network = client.getNetwork();
+  ASSERT_EQ(network.size(), 2);
+  EXPECT_EQ(network.at(NODE1 + ":50212").toString(), "0.0.1510");
+  EXPECT_EQ(network.at(NODE2 + ":51211").toString(), "0.0.1511");
+}
+
+//-----
+TEST_F(ClientUnitTests, SetNetworkFromAddressBookKeepsNodesMissingFromBook)
+{
+  // Given a book that lists only node1, which the client dials on the TLS port.
+  Client client = Client::forNetwork({
+    {NODE1 + ":50212",  AccountId(3ULL)},
+    { NODE2 + ":51211", AccountId(4ULL)}
+  });
+  const NodeAddressBook addressBook =
+    NodeAddressBook().setNodeAddresses({ makeNodeAddress(AccountId(1510ULL), NODE1, { 50211U, 50212U }) });
+
+  // When
+  client.setNetworkFromAddressBook(addressBook);
+
+  // Then
+  const auto network = client.getNetwork();
+  ASSERT_EQ(network.size(), 2);
+  EXPECT_EQ(network.at(NODE1 + ":50212").toString(), "0.0.1510");
+  EXPECT_EQ(network.at(NODE2 + ":51211").toString(), "0.0.4");
+}
+
+//-----
+TEST_F(ClientUnitTests, SetNetworkFromAddressBookMatchesIpv4NodesWhenBookListsBothPorts)
+{
+  // Given the mainnet/testnet/previewnet shape: a default client dialing IPv4 nodes on the plaintext port, and an
+  // address book listing both the plaintext and the TLS port for every node.
+  Client client = Client::forNetwork({
+    {"10.0.0.1:50211",  AccountId(3ULL)},
+    { "10.0.0.2:50211", AccountId(4ULL)}
+  });
+  const auto ipv4NodeAddress = [](const AccountId& accountId, std::byte lastOctet)
+  {
+    const IPv4Address address = IPv4Address::fromBytes({ std::byte{ 10 }, std::byte{ 0 }, std::byte{ 0 }, lastOctet });
+    return NodeAddress().setAccountId(accountId).setEndpoints(
+      { Endpoint().setAddress(address).setPort(50211U), Endpoint().setAddress(address).setPort(50212U) });
+  };
+  const NodeAddressBook addressBook = NodeAddressBook().setNodeAddresses(
+    { ipv4NodeAddress(AccountId(1510ULL), std::byte{ 1 }), ipv4NodeAddress(AccountId(1511ULL), std::byte{ 2 }) });
+
+  ASSERT_TRUE(client.isTransportSecurity());
+
+  // When
+  client.setNetworkFromAddressBook(addressBook);
+
+  // Then
+  const auto network = client.getNetwork();
+  ASSERT_EQ(network.size(), 2);
+  EXPECT_EQ(network.at("10.0.0.1:50211").toString(), "0.0.1510");
+  EXPECT_EQ(network.at("10.0.0.2:50211").toString(), "0.0.1511");
 }
 
 //-----
