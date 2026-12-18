@@ -71,13 +71,15 @@ public:
   /**
    * Update node account IDs from an address book without closing connections.
    * This is used when nodes' account IDs change (e.g., during node update transactions).
-   * Nodes are matched by their IP address, and their AccountIds are updated in place.
+   * Each node is matched by its full address (host and port) against every endpoint in the address book, whatever its
+   * port, since a client may dial plaintext ports while TLS is required (and vice versa), and an address book may list
+   * both. Matched nodes get their AccountIds updated in place; unmatched nodes keep their current AccountIds. If the
+   * same host:port is listed under more than one node, the last one in the address book wins.
    *
    * @param addressBook The address book containing the updated node account IDs.
-   * @param port The port to use when matching nodes.
    * @return A reference to this Network object with updated node account IDs.
    */
-  Network& updateNodeAccountIds(const NodeAddressBook& addressBook, unsigned int port);
+  Network& updateNodeAccountIds(const NodeAddressBook& addressBook);
 
   /**
    * Derived from BaseNetwork. Set the ledger ID of this Network.

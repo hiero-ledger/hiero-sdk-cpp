@@ -86,25 +86,22 @@ std::unordered_map<std::string, AccountId> Network::getNetworkFromAddressBook(co
 }
 
 //-----
-Network& Network::updateNodeAccountIds(const NodeAddressBook& addressBook, unsigned int port)
+Network& Network::updateNodeAccountIds(const NodeAddressBook& addressBook)
 {
   std::unique_lock lock(*getLock());
 
   try
   {
-    // Build a map of full addresses (with port) to new AccountIds from the address book
+    // Build a map of full addresses (with port) to new AccountIds from every endpoint in the address book
     std::unordered_map<std::string, AccountId> addressToAccountId;
 
     for (const auto& nodeAddress : addressBook.getNodeAddresses())
     {
       for (const auto& endpoint : nodeAddress.getEndpoints())
       {
-        if (endpoint.getPort() == port)
-        {
-          // Map the endpoint for local development (e.g., Kubernetes service names to localhost)
-          const std::string mappedEndpoint = mapEndpointForLocalDevelopment(endpoint.toString());
-          addressToAccountId[mappedEndpoint] = nodeAddress.getAccountId();
-        }
+        // Map the endpoint for local development (e.g., Kubernetes service names to localhost)
+        const std::string mappedEndpoint = mapEndpointForLocalDevelopment(endpoint.toString());
+        addressToAccountId[mappedEndpoint] = nodeAddress.getAccountId();
       }
     }
 
